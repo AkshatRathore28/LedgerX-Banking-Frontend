@@ -1,6 +1,7 @@
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import SideBar from "../SideBar/SideBar";
+import AxiosInstance from "../../api/AxioxInstance";
 
 import {
      UserRound,
@@ -13,6 +14,10 @@ import {
      Eye,
      EyeOff,
      CheckCircle2,
+     Mail,
+     Phone,
+     X,
+     RefreshCw,
 } from "lucide-react";
 
 
@@ -21,11 +26,11 @@ import {
 // ==========================================
 
 const initialUser = {
-     fullName: "Akshat Rathore",
-     email: "akshat1@gmail.com",
-     phone: "+91 98765 43210",
-     dateOfBirth: "2002-01-13",
-     address: "Indore, Madhya Pradesh",
+     fullName: "",
+     email: "",
+     phone: "",
+     dateOfBirth: "",
+     address: "",
 };
 
 
@@ -40,53 +45,235 @@ const ProfileSettingsPage = () => {
      const [userData, setUserData] = useState(initialUser);
 
      const [profileImage, setProfileImage] = useState(null);
+     const [imageUploading, setImageUploading] = useState(false);
 
      const [successMessage, setSuccessMessage] = useState("");
+     const [errorMessage, setErrorMessage] = useState("");
+     const [loading, setLoading] = useState(true);
+     const [saving, setSaving] = useState(false);
+
+     // Contact change request history
+     const [contactRequests, setContactRequests] = useState([]);
+     const [contactRequestsLoading, setContactRequestsLoading] = useState(true);
+     const [contactRequestsError, setContactRequestsError] = useState("");
+
+     const fetchContactRequests = useCallback(async () => {
+          try {
+               setContactRequestsLoading(true);
+               setContactRequestsError("");
+
+               const response = await AxiosInstance.get(
+                    "/users/contact-change-requests"
+               );
+
+               setContactRequests(response.data?.requests || []);
+          } catch (error) {
+               console.error("Fetch contact requests error:", error);
+               setContactRequestsError(
+                    error.response?.data?.message ||
+                    "Unable to load contact change request history."
+               );
+          } finally {
+               setContactRequestsLoading(false);
+          }
+     }, []);
+
+     useEffect(() => {
+          fetchContactRequests();
+     }, [fetchContactRequests]);
+
+     // Fetch logged-in user information from backend.
+     // This is reusable so the profile can refresh after email verification
+     // in another browser tab and when the user returns to this tab.
+     const fetchUserInfo = useCallback(async () => {
+          try {
+               setLoading(true);
+               setErrorMessage("");
+
+               const response = await AxiosInstance.get("/users/user-info");
+               const user = response.data?.user;
+
+               if (!user) {
+                    throw new Error("User information was not returned by the server.");
+               }
+
+               setUserData({
+                    fullName: user.name || "",
+                    email: user.email || "",
+                    phone: user.mobile || "",
+                    dateOfBirth: user.dateOfBirth
+                         ? new Date(user.dateOfBirth).toISOString().slice(0, 10)
+                         : "",
+                    address: user.address || "",
+               });
+          } catch (error) {
+               console.error("Fetch profile error:", error);
+               setErrorMessage(
+                    error.response?.data?.message ||
+                    error.message ||
+                    "Unable to load your profile information."
+               );
+          } finally {
+               setLoading(false);
+          }
+     }, []);
+
+     useEffect(() => {
+          fetchUserInfo();
+
+          const refreshProfileWhenVisible = () => {
+               if (document.visibilityState === "visible") {
+                    fetchUserInfo();
+                    fetchContactRequests();
+               }
+          };
+
+          window.addEventListener("focus", refreshProfileWhenVisible);
+          document.addEventListener("visibilitychange", refreshProfileWhenVisible);
+
+          return () => {
+               window.removeEventListener("focus", refreshProfileWhenVisible);
+               document.removeEventListener("visibilitychange", refreshProfileWhenVisible);
+          };
+     }, [fetchUserInfo, fetchContactRequests]);
+
+     // Fetch the logged-in user's saved profile image
+     useEffect(() => {
+          const fetchProfileImage = async () => {
+               try {
+                    const response = await AxiosInstance.get(
+                         "/users/fetch-profile-image"
+                    );
+
+                    const imageUri = response.data?.profileImage?.uri;
+                    setProfileImage(imageUri || null);
+               } catch (error) {
+                    console.error("Fetch profile image error:", error);
+                    setErrorMessage(
+                         error.response?.data?.message ||
+                         "Unable to load your profile photo."
+                    );
+               }
+          };
+
+          fetchProfileImage();
+     }, []);
 
      // Profile image preview cleanup
      useEffect(() => {
           return () => {
-               if (profileImage) {
+               if (profileImage?.startsWith("blob:")) {
                     URL.revokeObjectURL(profileImage);
                }
           };
      }, [profileImage]);
 
 
-     // Handle profile photo
-     const handlePhotoChange = (file) => {
-
+     // Upload selected profile photo to the backend
+     const handlePhotoChange = async (file) => {
           if (!file) return;
 
           if (!file.type.startsWith("image/")) {
-               setSuccessMessage("Please select a valid image.");
+               setErrorMessage("Please select a valid image.");
+               setSuccessMessage("");
                return;
           }
 
           if (file.size > 5 * 1024 * 1024) {
-               setSuccessMessage("Image must be smaller than 5 MB.");
+               setErrorMessage("Image must be smaller than 5 MB.");
+               setSuccessMessage("");
                return;
           }
 
-          const imageURL = URL.createObjectURL(file);
+          const previousImage = profileImage;
+          const previewUrl = URL.createObjectURL(file);
+          const formData = new FormData();
+          formData.append("image", file);
 
-          setProfileImage(imageURL);
+          // Show a local preview while the image is uploading.
+          setProfileImage(previewUrl);
+          setImageUploading(true);
           setSuccessMessage("");
+          setErrorMessage("");
+
+          try {
+               const response = await AxiosInstance.post(
+                    "/users/upload-profile-image",
+                    formData
+               );
+
+               const uploadedImageUrl = response.data?.profileImage?.uri;
+
+               if (!uploadedImageUrl) {
+                    throw new Error("The server did not return the uploaded image URL.");
+               }
+
+               setProfileImage(uploadedImageUrl);
+               setSuccessMessage(
+                    response.data?.message || "Profile photo uploaded successfully."
+               );
+          } catch (error) {
+               console.error("Upload profile image error:", error);
+               setProfileImage(previousImage || null);
+               setErrorMessage(
+                    error.response?.data?.message ||
+                    error.message ||
+                    "Unable to upload profile photo. Please try again."
+               );
+          } finally {
+               setImageUploading(false);
+          }
      };
 
-
-     // Handle profile information update
-     const handleUpdateProfile = (event) => {
-
+     // Update name, date of birth and address.
+     // Email and mobile are intentionally excluded because they use
+     // the secure contact-change-request workflow in the backend.
+     const handleUpdateProfile = async (event) => {
           event.preventDefault();
 
-          // Backend API integration will be added here.
-          // Example:
-          // await axios.put("/api/profile/update", userData);
+          try {
+               setSaving(true);
+               setSuccessMessage("");
+               setErrorMessage("");
 
-          console.log("Updated User Data:", userData);
+               const payload = {
+                    name: userData.fullName.trim(),
+                    dateOfBirth: userData.dateOfBirth || null,
+                    address: userData.address.trim(),
+               };
 
-          setSuccessMessage("Profile updated successfully!");
+               const response = await AxiosInstance.patch(
+                    "/users/update-user-info",
+                    payload
+               );
+
+               const updatedUser = response.data?.user;
+
+               if (updatedUser) {
+                    setUserData((previous) => ({
+                         ...previous,
+                         fullName: updatedUser.name ?? previous.fullName,
+                         email: updatedUser.email ?? previous.email,
+                         phone: updatedUser.mobile ?? previous.phone,
+                         dateOfBirth: updatedUser.dateOfBirth
+                              ? new Date(updatedUser.dateOfBirth).toISOString().slice(0, 10)
+                              : "",
+                         address: updatedUser.address ?? "",
+                    }));
+               }
+
+               setSuccessMessage(
+                    response.data?.message || "Profile updated successfully."
+               );
+          } catch (error) {
+               console.error("Update profile error:", error);
+               setErrorMessage(
+                    error.response?.data?.message ||
+                    "Unable to update profile. Please try again."
+               );
+          } finally {
+               setSaving(false);
+          }
      };
 
 
@@ -101,6 +288,12 @@ const ProfileSettingsPage = () => {
                               userData={userData}
                               setUserData={setUserData}
                               onSubmit={handleUpdateProfile}
+                              loading={loading}
+                              saving={saving}
+                              contactRequests={contactRequests}
+                              contactRequestsLoading={contactRequestsLoading}
+                              contactRequestsError={contactRequestsError}
+                              onRefreshContactRequests={fetchContactRequests}
                          />
                     );
 
@@ -163,6 +356,7 @@ const ProfileSettingsPage = () => {
                                         userData={userData}
                                         profileImage={profileImage}
                                         onPhotoChange={handlePhotoChange}
+                                        imageUploading={imageUploading}
                                    />
 
 
@@ -186,17 +380,28 @@ const ProfileSettingsPage = () => {
 
                               <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7 lg:p-8">
 
-                                   {successMessage && (
-                                        <div
-                                             role="status"
-                                             className="mb-5 flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-700"
-                                        >
-                                             <CheckCircle2 size={18} />
-                                             {successMessage}
+                                   {loading && activeTab === "personal" ? (
+                                        <div className="py-10 text-center text-sm text-slate-500">
+                                             Loading your profile...
                                         </div>
-                                   )}
+                                   ) : (
+                                        <>
+                                             {errorMessage && (
+                                                  <div role="alert" className="mb-5 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                                                       {errorMessage}
+                                                  </div>
+                                             )}
 
-                                   {renderSettingsContent()}
+                                             {successMessage && (
+                                                  <div role="status" className="mb-5 flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-700">
+                                                       <CheckCircle2 size={18} />
+                                                       {successMessage}
+                                                  </div>
+                                             )}
+
+                                             {renderSettingsContent()}
+                                        </>
+                                   )}
 
                               </div>
 
@@ -216,7 +421,7 @@ const ProfileSettingsPage = () => {
 // PROFILE CARD COMPONENT
 // ==========================================
 
-function ProfileCard({ userData, profileImage, onPhotoChange }) {
+function ProfileCard({ userData, profileImage, onPhotoChange, imageUploading }) {
 
      const fileInputRef = React.useRef(null);
 
@@ -285,11 +490,12 @@ function ProfileCard({ userData, profileImage, onPhotoChange }) {
 
                     <button
                          type="button"
-                         onClick={() => fileInputRef.current.click()}
-                         className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-600 transition hover:bg-blue-100"
+                         disabled={imageUploading}
+                         onClick={() => fileInputRef.current?.click()}
+                         className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                          <Camera size={16} />
-                         Change Photo
+                         {imageUploading ? "Uploading..." : "Change Photo"}
                     </button>
 
                </div>
@@ -398,6 +604,7 @@ function SettingsField({
      onChange,
      placeholder,
      required = false,
+     disabled = false,
 }) {
 
      return (
@@ -420,7 +627,8 @@ function SettingsField({
                     onChange={onChange}
                     placeholder={placeholder}
                     required={required}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    disabled={disabled}
+                    className={`w-full rounded-xl border border-slate-200 px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${disabled ? "cursor-not-allowed bg-slate-100 text-slate-500" : "bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100"}`}
                />
 
           </div>
@@ -434,7 +642,126 @@ function SettingsField({
 // PERSONAL INFORMATION COMPONENT
 // ==========================================
 
-function PersonalInformation({ userData, setUserData, onSubmit }) {
+function PersonalInformation({
+     userData,
+     setUserData,
+     onSubmit,
+     loading,
+     saving,
+     contactRequests,
+     contactRequestsLoading,
+     contactRequestsError,
+     onRefreshContactRequests,
+}) {
+
+     const [showContactModal, setShowContactModal] = useState(false);
+     const [contactType, setContactType] = useState("EMAIL");
+     const [newContactValue, setNewContactValue] = useState("");
+     const [currentPassword, setCurrentPassword] = useState("");
+     const [contactSubmitting, setContactSubmitting] = useState(false);
+     const [contactMessage, setContactMessage] = useState("");
+     const [contactMessageType, setContactMessageType] = useState("");
+
+     // Resend verification email state
+     const [resendingRequestId, setResendingRequestId] = useState(null);
+     const [resendMessage, setResendMessage] = useState("");
+     const [resendMessageType, setResendMessageType] = useState("");
+
+     const openContactModal = (type) => {
+          setContactType(type);
+          setNewContactValue("");
+          setCurrentPassword("");
+          setContactMessage("");
+          setContactMessageType("");
+          setShowContactModal(true);
+     };
+
+     const handleContactRequest = async (event) => {
+          event.preventDefault();
+
+          if (!newContactValue.trim() || !currentPassword) {
+               setContactMessage("Please enter the new contact detail and current password.");
+               setContactMessageType("error");
+               return;
+          }
+
+          try {
+               setContactSubmitting(true);
+               setContactMessage("");
+
+               const response = await AxiosInstance.post(
+                    "/users/contact-change-request",
+                    {
+                         requestType: contactType,
+                         newValue: newContactValue.trim(),
+                         password: currentPassword,
+                    }
+               );
+
+               setContactMessage(
+                    response.data?.message || "Contact change request submitted successfully."
+               );
+               setContactMessageType("success");
+               setNewContactValue("");
+               setCurrentPassword("");
+               await onRefreshContactRequests();
+               setShowContactModal(false);
+          } catch (error) {
+               console.error("Contact change request error:", error);
+               setContactMessage(
+                    error.response?.data?.message ||
+                    "Unable to submit contact change request. Please try again."
+               );
+               setContactMessageType("error");
+          } finally {
+               setContactSubmitting(false);
+          }
+     };
+
+     // Resend verification email for an approved email change request
+     const resendVerification = async (requestId) => {
+          try {
+               console.log("Resend Verification Email function called");
+               setResendingRequestId(requestId);
+               setResendMessage("");
+               setResendMessageType("");
+
+               const response = await AxiosInstance.post(
+                    `/users/contact-change-requests/${requestId}/resend-verification`
+               );
+               console.log("Response : resend Verification email : ", response.data);
+               setResendMessage(
+                    response.data?.message || "A new verification email has been sent."
+               );
+               setResendMessageType("success");
+
+               await onRefreshContactRequests();
+          } catch (error) {
+               console.error("Resend verification email error:", error);
+               setResendMessage(
+                    error.response?.data?.message ||
+                    "Unable to resend verification email. Please try again."
+               );
+               setResendMessageType("error");
+          } finally {
+               setResendingRequestId(null);
+          }
+     };
+
+     const statusClass = (status) => {
+          switch (status) {
+               case "PENDING":
+                    return "bg-amber-50 text-amber-700";
+               case "APPROVED":
+                    return "bg-blue-50 text-blue-700";
+               case "REJECTED":
+                    return "bg-red-50 text-red-700";
+               case "COMPLETED":
+                    return "bg-green-50 text-green-700";
+               default:
+                    return "bg-slate-100 text-slate-600";
+          }
+     };
 
      const handleChange = (event) => {
 
@@ -450,74 +777,282 @@ function PersonalInformation({ userData, setUserData, onSubmit }) {
 
      return (
 
-          <form onSubmit={onSubmit} className="space-y-5">
+          <>
+               <form onSubmit={onSubmit} className="space-y-5">
 
-               <h2 className="mb-6 text-lg font-bold text-slate-800">
-                    Personal Information
-               </h2>
-
-
-               <SettingsField
-                    label="Full Name"
-                    name="fullName"
-                    value={userData.fullName}
-                    onChange={handleChange}
-                    placeholder="Enter your full name"
-                    required
-               />
+                    <h2 className="mb-6 text-lg font-bold text-slate-800">
+                         Personal Information
+                    </h2>
 
 
-               <SettingsField
-                    label="Email Address"
-                    name="email"
-                    type="email"
-                    value={userData.email}
-                    onChange={handleChange}
-                    placeholder="Enter your email"
-                    required
-               />
+                    <SettingsField
+                         label="Full Name"
+                         name="fullName"
+                         value={userData.fullName}
+                         onChange={handleChange}
+                         placeholder="Enter your full name"
+                         required
+                    />
 
 
-               <SettingsField
-                    label="Phone Number"
-                    name="phone"
-                    type="tel"
-                    value={userData.phone}
-                    onChange={handleChange}
-                    placeholder="Enter phone number"
-               />
+                    <div className="space-y-2">
+                         <SettingsField
+                              label="Email Address"
+                              name="email"
+                              type="email"
+                              value={userData.email}
+                              onChange={handleChange}
+                              placeholder="Email address"
+                              disabled
+                         />
+                         <button
+                              type="button"
+                              onClick={() => openContactModal("EMAIL")}
+                              className="inline-flex items-center gap-2 text-sm font-semibold text-blue-600 hover:text-blue-700"
+                         >
+                              <Mail size={16} /> Change Email Address
+                         </button>
+                    </div>
+
+                    <div className="space-y-2">
+                         <SettingsField
+                              label="Phone Number"
+                              name="phone"
+                              type="tel"
+                              value={userData.phone}
+                              onChange={handleChange}
+                              placeholder="Mobile number"
+                              disabled
+                         />
+                         <button
+                              type="button"
+                              onClick={() => openContactModal("MOBILE")}
+                              className="inline-flex items-center gap-2 text-sm font-semibold text-blue-600 hover:text-blue-700"
+                         >
+                              <Phone size={16} /> Change Mobile Number
+                         </button>
+                    </div>
 
 
-               <SettingsField
-                    label="Date of Birth"
-                    name="dateOfBirth"
-                    type="date"
-                    value={userData.dateOfBirth}
-                    onChange={handleChange}
-               />
+                    <SettingsField
+                         label="Date of Birth"
+                         name="dateOfBirth"
+                         type="date"
+                         value={userData.dateOfBirth}
+                         onChange={handleChange}
+                    />
 
 
-               <SettingsField
-                    label="Address"
-                    name="address"
-                    value={userData.address}
-                    onChange={handleChange}
-                    placeholder="Enter your address"
-               />
+                    <SettingsField
+                         label="Address"
+                         name="address"
+                         value={userData.address}
+                         onChange={handleChange}
+                         placeholder="Enter your address"
+                    />
 
 
-               <button
-                    type="submit"
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white transition hover:bg-blue-700"
-               >
+                    <p className="text-xs leading-5 text-slate-500">
+                         Email and mobile number changes require the secure contact verification and approval process.
+                    </p>
 
-                    <Save size={18} />
+                    <button
+                         type="submit"
+                         disabled={loading || saving || !userData.fullName.trim()}
+                         className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                         <Save size={18} />
+                         {saving ? "Updating..." : "Update Profile"}
+                    </button>
 
-                    Update Profile
+                    {/* Contact change request history */}
+                    <div className="mt-8 border-t border-slate-100 pt-6">
+                         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                              <div>
+                                   <h3 className="text-base font-bold text-slate-800">Contact Change Requests</h3>
+                                   <p className="mt-1 text-xs text-slate-500">Track the status of your email and mobile number change requests.</p>
+                              </div>
+                              <button
+                                   type="button"
+                                   onClick={onRefreshContactRequests}
+                                   disabled={contactRequestsLoading}
+                                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                   <RefreshCw size={14} className={contactRequestsLoading ? "animate-spin" : ""} />
+                                   Refresh
+                              </button>
+                         </div>
 
-               </button>
+                         {contactRequestsLoading ? (
+                              <p className="py-4 text-sm text-slate-500">Loading request history...</p>
+                         ) : contactRequestsError ? (
+                              <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                                   {contactRequestsError}
+                              </div>
+                         ) : contactRequests.length === 0 ? (
+                              <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-sm text-slate-500">
+                                   You have not submitted any contact change requests yet.
+                              </div>
+                         ) : (
+                              <div className="space-y-3">
+                                   {contactRequests.map((request) => (
+                                        <div key={request._id} className="rounded-xl border border-slate-200 p-4">
+                                             <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  <p className="text-sm font-semibold text-slate-800">
+                                                       {request.requestType === "EMAIL" ? "Email Change" : "Mobile Number Change"}
+                                                  </p>
+                                                  <span className={`rounded-full px-3 py-1 text-xs font-bold ${statusClass(request.status)}`}>
+                                                       {request.status}
+                                                  </span>
+                                             </div>
+                                             <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                                                  <p className="break-all text-slate-500">Current: <span className="font-medium text-slate-700">{request.oldValue}</span></p>
+                                                  <p className="break-all text-slate-500">Requested: <span className="font-medium text-slate-700">{request.newValue}</span></p>
+                                             </div>
+                                             <p className="mt-2 text-xs text-slate-400">
+                                                  Submitted: {request.createdAt ? new Date(request.createdAt).toLocaleString() : "—"}
+                                             </p>
+                                             {request.adminRemark && (
+                                                  <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+                                                       <span className="font-semibold text-slate-700">Admin remark: </span>
+                                                       {request.adminRemark}
+                                                  </div>
+                                             )}
+                                             {request.status === "APPROVED" && request.requestType === "EMAIL" && (
+                                                  <div className="mt-3 space-y-2">
+                                                       <p className="text-xs text-blue-700">
+                                                            Approved. Please verify your new email address using the link sent to it.
+                                                       </p>
 
-          </form>
+                                                       <button
+                                                            type="button"
+                                                            onClick={() => resendVerification(request._id)}
+                                                            disabled={resendingRequestId === request._id}
+                                                            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                                       >
+                                                            <RefreshCw
+                                                                 size={14}
+                                                                 className={resendingRequestId === request._id ? "animate-spin" : ""}
+                                                            />
+                                                            {resendingRequestId === request._id
+                                                                 ? "Sending..."
+                                                                 : "Resend Verification Email"}
+                                                       </button>
+
+                                                       {resendMessage && (
+                                                            <p
+                                                                 role="status"
+                                                                 className={`rounded-lg p-2 text-xs ${resendMessageType === "success"
+                                                                      ? "bg-green-50 text-green-700"
+                                                                      : "bg-red-50 text-red-700"
+                                                                      }`}
+                                                            >
+                                                                 {resendMessage}
+                                                            </p>
+                                                       )}
+                                                  </div>
+                                             )}
+                                             {request.status === "APPROVED" && request.requestType === "MOBILE" && (
+                                                  <p className="mt-2 text-xs text-amber-700">
+                                                       Approved, but mobile update is awaiting SMS OTP verification support.
+                                                  </p>
+                                             )}
+                                        </div>
+                                   ))}
+                              </div>
+                         )}
+                    </div>
+
+
+               </form>
+
+               {/* Contact change request modal */}
+               {showContactModal && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                         <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+                              <div className="mb-5 flex items-center justify-between gap-3">
+                                   <h3 className="text-lg font-bold text-slate-800">
+                                        Change {contactType === "EMAIL" ? "Email Address" : "Mobile Number"}
+                                   </h3>
+                                   <button
+                                        type="button"
+                                        onClick={() => setShowContactModal(false)}
+                                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                                        aria-label="Close dialog"
+                                   >
+                                        <X size={18} />
+                                   </button>
+                              </div>
+
+                              <div className="space-y-4">
+                                   <div>
+                                        <label className="mb-2 block text-sm font-medium text-slate-600" htmlFor="newContactValue">
+                                             New {contactType === "EMAIL" ? "Email Address" : "Mobile Number"}
+                                        </label>
+                                        <input
+                                             id="newContactValue"
+                                             type={contactType === "EMAIL" ? "email" : "tel"}
+                                             value={newContactValue}
+                                             onChange={(event) => setNewContactValue(event.target.value)}
+                                             placeholder={contactType === "EMAIL" ? "Enter new email address" : "Enter 10-digit mobile number"}
+                                             maxLength={contactType === "MOBILE" ? 10 : undefined}
+                                             required
+                                             disabled={contactSubmitting}
+                                             className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                        />
+                                   </div>
+
+                                   <div>
+                                        <label className="mb-2 block text-sm font-medium text-slate-600" htmlFor="contactCurrentPassword">
+                                             Current Password
+                                        </label>
+                                        <input
+                                             id="contactCurrentPassword"
+                                             type="password"
+                                             value={currentPassword}
+                                             onChange={(event) => setCurrentPassword(event.target.value)}
+                                             placeholder="Enter your current password"
+                                             autoComplete="current-password"
+                                             required
+                                             disabled={contactSubmitting}
+                                             className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                        />
+                                   </div>
+
+                                   {contactMessage && (
+                                        <p role="alert" className={`rounded-lg p-3 text-sm ${contactMessageType === "success" ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`}>
+                                             {contactMessage}
+                                        </p>
+                                   )}
+
+                                   <p className="text-xs leading-5 text-slate-500">
+                                        Your request will be sent for admin review. Email changes also require verification through the new email address.
+                                   </p>
+
+                                   <div className="flex gap-3 pt-2">
+                                        <button
+                                             type="button"
+                                             onClick={() => setShowContactModal(false)}
+                                             disabled={contactSubmitting}
+                                             className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                                        >
+                                             Cancel
+                                        </button>
+                                        <button
+                                             type="button"
+                                             onClick={() => handleContactRequest({ preventDefault: () => { } })}
+                                             disabled={contactSubmitting}
+                                             className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                             {contactSubmitting ? "Submitting..." : "Submit Request"}
+                                        </button>
+                                   </div>
+                              </div>
+                         </div>
+                    </div>
+               )}
+
+          </>
 
      );
 
@@ -528,6 +1063,7 @@ function PersonalInformation({ userData, setUserData, onSubmit }) {
 // SECURITY SETTINGS COMPONENT
 // ==========================================
 
+
 function SecuritySettings() {
 
      const [showPassword, setShowPassword] = useState(false);
@@ -537,10 +1073,13 @@ function SecuritySettings() {
           newPassword: "",
           confirmPassword: "",
      });
-
+     console.log("Password Data : ", passwordData);
      const [message, setMessage] = useState("");
+     const [messageType, setMessageType] = useState("");
+     const [updating, setUpdating] = useState(false);
 
 
+     // Handle input changes
      const handleChange = (event) => {
 
           const { name, value } = event.target;
@@ -550,27 +1089,91 @@ function SecuritySettings() {
                [name]: value,
           }));
 
+          setMessage("");
+          setMessageType("");
+
      };
 
 
-     const handleSubmit = (event) => {
+     // Change Password API
+     const handleSubmit = async (event) => {
 
           event.preventDefault();
 
+          setMessage("");
+          setMessageType("");
+
+
+          // Frontend validation
           if (passwordData.newPassword !== passwordData.confirmPassword) {
-               setMessage("Passwords do not match.");
+
+               setMessage("New password and confirm password do not match.");
+               setMessageType("error");
                return;
+
           }
+
+
+          if (passwordData.currentPassword === passwordData.newPassword) {
+
+               setMessage("New password must be different from current password.");
+               setMessageType("error");
+               return;
+
+          }
+
 
           if (passwordData.newPassword.length < 8) {
+
                setMessage("Password must contain at least 8 characters.");
+               setMessageType("error");
                return;
+
           }
 
-          // Password API integration will be added here.
-          console.log("Password update requested.");
 
-          setMessage("Connect your password update API to save changes.");
+          try {
+
+               setUpdating(true);
+
+               const response = await AxiosInstance.post(
+                    "/auth/change-password",
+                    passwordData
+               );
+
+
+               setMessage(
+                    response.data?.message || "Password updated successfully."
+               );
+
+               setMessageType("success");
+
+
+               // Clear password fields after successful update
+               setPasswordData({
+                    currentPassword: "",
+                    newPassword: "",
+                    confirmPassword: "",
+               });
+
+
+          } catch (error) {
+
+               console.error("Change Password Error:", error);
+
+               setMessage(
+                    error.response?.data?.message ||
+                    error.response?.data?.error ||
+                    "Unable to update password. Please try again."
+               );
+
+               setMessageType("error");
+
+          } finally {
+
+               setUpdating(false);
+
+          }
 
      };
 
@@ -596,9 +1199,13 @@ function SecuritySettings() {
 
                     <div key={name} className="flex flex-col gap-2">
 
-                         <label className="text-sm font-medium text-slate-600" htmlFor={name}>
+                         <label
+                              className="text-sm font-medium text-slate-600"
+                              htmlFor={name}
+                         >
                               {label}
                          </label>
+
 
                          <div className="relative">
 
@@ -609,22 +1216,31 @@ function SecuritySettings() {
                                    value={passwordData[name]}
                                    onChange={handleChange}
                                    required
-                                   minLength={name === "currentPassword" ? undefined : 8}
+                                   minLength={
+                                        name === "currentPassword" ? undefined : 8
+                                   }
                                    autoComplete={
                                         name === "currentPassword"
                                              ? "current-password"
                                              : "new-password"
                                    }
-                                   className="w-full rounded-xl border border-slate-200 px-4 py-3 pr-12 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                   disabled={updating}
+                                   className="w-full rounded-xl border border-slate-200 px-4 py-3 pr-12 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
                               />
+
 
                               <button
                                    type="button"
                                    onClick={() => setShowPassword((previous) => !previous)}
                                    className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400"
-                                   aria-label={showPassword ? "Hide passwords" : "Show passwords"}
+                                   aria-label={
+                                        showPassword ? "Hide passwords" : "Show passwords"
+                                   }
                               >
-                                   {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                   {showPassword
+                                        ? <EyeOff size={18} />
+                                        : <Eye size={18} />
+                                   }
                               </button>
 
                          </div>
@@ -634,19 +1250,33 @@ function SecuritySettings() {
                ))}
 
 
+               {/* Success / Error Message */}
                {message && (
-                    <p role="status" className="text-sm text-blue-600">
+
+                    <p
+                         role="status"
+                         className={`rounded-lg p-3 text-sm ${messageType === "success"
+                              ? "bg-green-50 text-green-700"
+                              : "bg-red-50 text-red-700"
+                              }`}
+                    >
                          {message}
                     </p>
+
                )}
 
 
+               {/* Submit Button */}
                <button
                     type="submit"
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700"
+                    disabled={updating}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                >
+
                     <Save size={18} />
-                    Update Password
+
+                    {updating ? "Updating Password..." : "Update Password"}
+
                </button>
 
           </form>
@@ -654,6 +1284,7 @@ function SecuritySettings() {
      );
 
 }
+
 
 
 // ==========================================

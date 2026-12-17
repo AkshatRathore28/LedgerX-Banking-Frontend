@@ -2,9 +2,57 @@
 import React, { useState } from "react";
 import LoginPageImg from "../../assets/LoginAssets/LoginPageImg.png";
 import "remixicon/fonts/remixicon.css";
+import { useNavigate } from "react-router-dom";
+import AxioxInstance from "../../api/AxioxInstance";
+import { useAuth } from "../../context/AuthContext";
 
 const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState("");
+  const [error, setError] = useState("")
+
+  const navigate = useNavigate();
+  const { login } = useAuth();
+
+  // Login API Function
+  const handleLogin = async (e) => {
+    e.preventDefault();
+
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await AxioxInstance.post("/auth/login", {
+        email,
+        password
+      });
+
+      console.log("Login Response : ", response);
+      const loggedInUser = response.data.user;
+
+      console.log("Logged IN User : ", loggedInUser);
+
+      // Update Global AuthContext
+      login(loggedInUser);
+
+      // Navigate according to user role
+      if (loggedInUser.systemUser) {
+        navigate("/admin/dashboard");
+      } else {
+        navigate("/dashboard");
+      }
+
+    } catch (error) {
+      console.log(error);
+      setError(
+        error.response?.data?.message || "Something went wrong. Please try again."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
 
   return (
     <div className="h-dvh w-full overflow-hidden bg-[#f4f7fc] flex items-center justify-center p-3 sm:p-5">
@@ -47,7 +95,7 @@ const Login = () => {
             </div>
 
             {/* Form */}
-            <form className="space-y-4">
+            <form className="space-y-4" onSubmit={handleLogin}>
 
               {/* Email */}
               <div>
@@ -59,7 +107,11 @@ const Login = () => {
                   <i className="ri-user-line absolute left-4 top-1/2 -translate-y-1/2 text-xl text-gray-400 group-focus-within:text-blue-600"></i>
 
                   <input
-                    type="text"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)} // Set Entered Value of email input.
+                    required
+                    autoComplete="email"
                     placeholder="Enter email or mobile number"
                     className="w-full h-12 pl-12 pr-4 rounded-xl border border-gray-200 bg-[#f9fbff] text-sm outline-none transition focus:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-50"
                   />
@@ -77,6 +129,10 @@ const Login = () => {
 
                   <input
                     type={showPassword ? "text" : "password"}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
                     placeholder="Enter your password"
                     className="w-full h-12 pl-12 pr-12 rounded-xl border border-gray-200 bg-[#f9fbff] text-sm outline-none transition focus:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-50"
                   />
@@ -91,23 +147,20 @@ const Login = () => {
                 </div>
               </div>
 
+              {/* Error Message */}
+              {error && (
+                <p className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-lg p-3">
+                  {error}
+                </p>
+              )}
+
               {/* Remember + Forgot */}
-              <div className="flex items-center justify-between gap-2">
-
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="w-4 h-4 accent-blue-600"
-                  />
-
-                  <span className="text-xs sm:text-sm text-gray-500">
-                    Remember me
-                  </span>
-                </label>
+              <div className="flex items-center justify-end gap-2">
 
                 <button
                   type="button"
                   className="text-xs sm:text-sm font-semibold text-blue-600 hover:text-blue-700"
+                  onClick={() => navigate("/forgot-password")}
                 >
                   Forgot Password?
                 </button>
@@ -116,10 +169,12 @@ const Login = () => {
               {/* Sign In */}
               <button
                 type="submit"
+                disabled={loading}
                 className="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-base font-semibold shadow-lg shadow-blue-200 transition flex items-center justify-center gap-2"
               >
-                Sign In
-                <i className="ri-arrow-right-line"></i>
+                {loading ? "Signing In..." : "Sign In"}
+                {!loading && <i className="ri-arrow-right-line"></i>}
+
               </button>
 
               {/* Divider */}
@@ -132,7 +187,10 @@ const Login = () => {
               </div>
 
               {/* Social Login */}
-              <div className="grid grid-cols-2 gap-3">
+              <div
+                className="grid grid-cols-2 gap-3"
+                onClick={() => alert("This Feature Currently Not Available, Please Login with Email & Password")}
+              >
 
                 <button
                   type="button"
@@ -162,9 +220,10 @@ const Login = () => {
 
                 <button
                   type="button"
-                  className="ml-1.5 font-bold text-blue-600 hover:text-blue-700"
+                  className="cursor-pointer ml-1.5 font-bold text-blue-600 hover:text-blue-700"
+                  onClick={() => navigate("/register")}
                 >
-                  Create Account
+                  Register
                 </button>
               </p>
 
